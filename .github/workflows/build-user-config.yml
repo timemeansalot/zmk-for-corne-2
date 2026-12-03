@@ -13,39 +13,30 @@ on:
         default: "config"
         required: false
         type: string
-      fallback_binary:
-        description: "Fallback binary format, if no *.uf2 file was built"
-        default: "bin"
-        required: false
-        type: string
-      archive_name:
-        description: 'Archive output file name'
-        default: 'firmware'
-        required: false
-        type: string
 
 jobs:
   matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     name: Fetch Build Keyboards
     outputs:
       build_matrix: ${{ env.build_matrix }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
-
-      - name: Install yaml2json
-        run: python3 -m pip install remarshal
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch Build Matrix
+        env:
+          BUILD_MATRIX_PATH: ${{ inputs.build_matrix_path }}
         run: |
-          echo "build_matrix=$(yaml2json ${{ inputs.build_matrix_path }} | jq -c .)" >> $GITHUB_ENV
-          yaml2json ${{ inputs.build_matrix_path }} | jq
+          matrix_json=$(yq -o=json -I=0 '.' "$BUILD_MATRIX_PATH")
+          echo "build_matrix=$matrix_json" >> "$GITHUB_ENV"
+          echo "$matrix_json"
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
-      image: zmkfirmware/zmk-build-arm:stable
+      # ZMK v0.3 uses Zephyr 3.5.
+      image: zmkfirmware/zmk-build-arm:3.5-branch@sha256:840526f03c19c286b614d5cb97b11242ae19e468fc2ef2f095f6cf0465fa1c5b
     needs: matrix
     name: Build
     strategy:
@@ -68,10 +59,10 @@ jobs:
           echo "zephyr_version=${ZEPHYR_VERSION}" >> $GITHUB_ENV
 
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache west modules
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         env:
           cache_name: cache-zephyr-${{ env.zephyr_version }}-modules
@@ -104,20 +95,19 @@ jobs:
       - name: ${{ env.display_name }} Kconfig file
         run: grep -v -e "^#" -e "^$" build/zephyr/.config | sort
 
-      - name: Rename artifacts
-        shell: sh -x {0}
+      - name: Prepare UF2 artifact
         run: |
-          mkdir build/artifacts
-          if [ -f build/zephyr/zmk.uf2 ]
-          then
-            cp build/zephyr/zmk.uf2 "build/artifacts/${{ env.artifact_name }}.uf2"
-          elif [ -f build/zephyr/zmk.${{ inputs.fallback_binary }} ]
-          then
-            cp build/zephyr/zmk.${{ inputs.fallback_binary }} "build/artifacts/${{ env.artifact_name }}.${{ inputs.fallback_binary }}"
+          firmware=build/zephyr/zmk.uf2
+          if [ ! -s "$firmware" ]; then
+            echo "::error::Expected firmware is missing or empty: $firmware"
+            exit 1
           fi
-          
+          mkdir -p build/artifacts
+          cp "$firmware" "build/artifacts/${artifact_name}.uf2"
+
       - name: Archive (${{ env.display_name }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.artifact_name }}
           path: build/artifacts
+          if-no-files-found: error
